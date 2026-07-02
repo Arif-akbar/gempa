@@ -13,22 +13,36 @@ import datetime
 # CONFIG
 # =========================
 st.set_page_config(
-    page_title="Dashboard SRISE Framework",
-    layout="wide"
+    page_title="SRISE Framework",
+    page_icon="🌍",
+    layout="wide",
+    initial_sidebar_state="expanded"
 )
 
-st.title("🌍 SRISE Framework")
-st.subheader("Seismic Risk & Anomaly Detection in Indonesia")
+st.markdown("""
+<div style="text-align: center; padding: 20px; background-color: #0e1117; border-radius: 10px; margin-bottom: 25px; border: 1px solid #333;">
+    <h1 style="margin: 0; color: #ff4b4b; font-size: 2.5rem;">🌍 SRISE Framework</h1>
+    <p style="margin: 5px 0 0 0; color: #cccccc; font-size: 1.1rem;">Seismic Risk Index & Segmentation Engine - Indonesia</p>
+</div>
+""", unsafe_allow_html=True)
 
 # =========================
 # LOAD DATA
 # =========================
 @st.cache_data
 def load_data():
-    df = pd.read_csv("outputs/anomalies.csv")
-    return df
+    try:
+        df = pd.read_csv("outputs/anomalies.csv")
+        return df
+    except FileNotFoundError:
+        return pd.DataFrame()
 
 df = load_data()
+
+if df.empty:
+    st.warning("⚠️ **Dataset belum tersedia.** Silakan unggah dataset CSV Anda melalui menu di sebelah kiri untuk mulai menggunakan dashboard.")
+    st.stop()
+
 
 EXPECTED_COLUMNS = {
     "id",
@@ -95,6 +109,8 @@ if uploaded_file is not None:
         uploaded_df = None
 
     if uploaded_df is not None:
+        st.sidebar.info("☁️ **Catatan Cloud Deployment:** Karena sistem berjalan di Cloud, dataset yang Anda ganti/tambahkan hanya bersifat sementara untuk sesi ini dan akan ter-reset jika aplikasi tertidur (sleep).")
+        
         st.sidebar.markdown("**Pratinjau file yang diunggah**")
         st.sidebar.write(f"Baris: {uploaded_df.shape[0]}, Kolom: {uploaded_df.shape[1]}")
         st.sidebar.dataframe(uploaded_df.head())
@@ -206,10 +222,12 @@ if do_recluster:
     # run DBSCAN on lon/lat
     coords = filtered_df[["longitude", "latitude"]].to_numpy()
     try:
-        db = DBSCAN(eps=eps, min_samples=min_samples)
-        labels = db.fit_predict(coords)
-        display_df = filtered_df.copy()
-        display_df["cluster"] = labels
+        with st.spinner("⏳ Sedang mengalkulasi ulang cluster DBSCAN, mohon tunggu..."):
+            db = DBSCAN(eps=eps, min_samples=min_samples)
+            labels = db.fit_predict(coords)
+            display_df = filtered_df.copy()
+            display_df["cluster"] = labels
+        st.sidebar.success("✅ Reclustering selesai!")
     except Exception:
         display_df = filtered_df.copy()
         st.sidebar.error("DBSCAN failed with these parameters")
@@ -240,11 +258,7 @@ risk_category_values = {
 }
 display_df["risk_category_value"] = display_df["risk_category"].map(risk_category_values)
 
-display_df["risk_category"] = pd.Categorical(
-    display_df["risk_category"],
-    categories=["bahaya", "cukup bahaya", "sedang", "tidak bahaya"],
-    ordered=True,
-)
+# Kategori sudah terurut karena plotly menggunakan category_orders
 
 color_by = st.sidebar.radio(
     "Warna berdasarkan",
@@ -255,20 +269,21 @@ color_col = "cluster" if color_by == "DBSCAN cluster" else "risk_category"
 
 # =========================
 # METRICS
+st.markdown("### 📈 Ringkasan Metrik Kegempaan")
 col1, col2, col3, col4, col5 = st.columns(5)
 
-col1.metric("Total Earthquakes", len(filtered_df))
+col1.metric("Total Kejadian Gempa", f"{len(filtered_df):,}")
 col2.metric(
-    "Groups",
+    "Jumlah Grup/Cluster",
     display_df["risk_category"].nunique() if color_by == "Risk category" else display_df["cluster"].nunique()
 )
 col3.metric(
-    "Anomalies",
-    (display_df["anomaly_score"] == -1).sum()
+    "Deteksi Anomali",
+    f"{(display_df['anomaly_score'] == -1).sum():,}"
 )
 col4.metric(
-    "Avg Risk",
-    round(display_df["risk_score"].mean(), 3)
+    "Rata-rata Risiko",
+    f"{display_df['risk_score'].mean():.3f}"
 )
 
 # Compute silhouette score using longitude/latitude for non-noise points
@@ -295,147 +310,114 @@ def _compute_silhouette(df):
 silhouette = _compute_silhouette(display_df)
 col5.metric("Silhouette Score", silhouette if silhouette is not None else "N/A")
 
-# =========================
-# Risk category summary
-risk_counts = display_df["risk_category"].value_counts().reindex([
-    "bahaya",
-    "cukup bahaya",
-    "sedang",
-    "tidak bahaya"
-], fill_value=0)
-summary_df = risk_counts.reset_index()
-summary_df.columns = ["risk_category", "count"]
-summary_df["risk_category_value"] = summary_df["risk_category"].map(risk_category_values)
-summary_df = summary_df.sort_values(by="risk_category_value", ascending=False).reset_index(drop=True)
-summary_df = summary_df[["risk_category", "risk_category_value", "count"]]
-summary_df = summary_df.rename(columns={
-    "risk_category": "Kategori Risiko",
-    "risk_category_value": "Nilai Risiko",
-    "count": "Jumlah"
-})
-
-st.subheader("Risk Category Summary")
-st.dataframe(summary_df, use_container_width=True)
-
-# =========================
-# CLUSTER VISUALIZATION
-# =========================
-st.subheader("DBSCAN Cluster Segmentation")
-
-fig_cluster = px.scatter(
-    display_df,
-    x="longitude",
-    y="latitude",
-    color=color_col,
-    hover_data=["magnitude", "risk_score", "risk_category"],
-    category_orders={"risk_category": ["bahaya", "cukup bahaya", "sedang", "tidak bahaya"]}
-)
-
-st.plotly_chart(
-    fig_cluster,
-    use_container_width=True
-)
-
-# =========================
-# RISK DISTRIBUTION
-# =========================
-st.subheader("Risk Score Distribution")
-
-fig_risk = px.histogram(
-    display_df,
-    x="risk_score"
-)
-
-st.plotly_chart(
-    fig_risk,
-    use_container_width=True
-)
-
-# =========================
-# TOP RISK AREAS
-# =========================
-st.subheader("Top 10 Highest Risk Areas")
-
-top_risk = display_df.sort_values(
-    "risk_score",
-    ascending=False
-).head(10)
-
-st.dataframe(
-    top_risk[
-        [
-            "location",
-            "magnitude",
-            "depth",
-            "risk_score"
-        ]
-    ]
-)
-
-# =========================
-# INTERACTIVE MAP
-# =========================
-st.subheader("Risk Map")
+st.markdown("---")
 
 risk_colors = {
-    "bahaya": "red",
-    "cukup bahaya": "orange",
-    "sedang": "yellow",
-    "tidak bahaya": "green",
+    "bahaya": "#ff4b4b",
+    "cukup bahaya": "#ffa500",
+    "sedang": "#ffff00",
+    "tidak bahaya": "#008000",
 }
 
-m = folium.Map(
-    location=[-2.5, 118],
-    zoom_start=5
-)
+# =========================
+# TABS LAYOUT
+# =========================
+tab_map, tab_cluster, tab_data = st.tabs([
+    "🗺️ Peta Risiko Spasial", 
+    "🧬 Segmentasi DBSCAN", 
+    "📋 Analisis Data & Anomali"
+])
 
-for _, row in display_df.iterrows():
-    color = risk_colors.get(row["risk_category"], "blue")
-    folium.CircleMarker(
-        location=[
-            row["latitude"],
-            row["longitude"]
-        ],
-        radius=3,
-        color=color,
-        fill=True,
-        fill_color=color,
-        fill_opacity=0.6,
-        popup=(
-            f"Location: {row['location']}<br>"
-            f"Magnitude: {row['magnitude']}<br>"
-            f"Risk: {row['risk_score']:.2f}<br>"
-            f"Kategori: {row['risk_category']}"
+with tab_map:
+    col_map, col_top = st.columns([3, 1])
+    
+    with col_map:
+        st.subheader("Interactive Risk Map")
+        st.caption("Menampilkan 2.000 titik dengan risiko tertinggi untuk menjaga performa.")
+
+        m = folium.Map(
+            location=[-2.5, 118],
+            zoom_start=5
         )
-    ).add_to(m)
 
-st_folium(
-    m,
-    width=1200,
-    height=600
-)
+        # Limit to 2000 rows to prevent Folium from freezing
+        map_df = display_df.sort_values('risk_score', ascending=False).head(2000)
 
-st.subheader("📋 Filtered Earthquake Anomaly Events")
+        for _, row in map_df.iterrows():
+            color = risk_colors.get(row["risk_category"], "blue")
+            folium.CircleMarker(
+                location=[row["latitude"], row["longitude"]],
+                radius=3,
+                color=color,
+                fill=True,
+                fill_color=color,
+                fill_opacity=0.6,
+                popup=(
+                    f"<b>Location:</b> {row['location']}<br>"
+                    f"<b>Magnitude:</b> {row['magnitude']}<br>"
+                    f"<b>Risk:</b> {row['risk_score']:.2f}<br>"
+                    f"<b>Kategori:</b> {row['risk_category']}"
+                )
+            ).add_to(m)
 
-anomaly_df = display_df[
-    filtered_df["anomaly_score"] == -1
-]
+        st_folium(m, width=900, height=600)
+        
+    with col_top:
+        st.subheader("Top 10 Highest Risk")
+        top_risk = display_df.sort_values("risk_score", ascending=False).head(10)
+        st.dataframe(
+            top_risk[["location", "magnitude", "depth", "risk_score"]],
+            use_container_width=True,
+            hide_index=True
+        )
 
-st.metric(
-    "Filtered Anomaly Events",
-    len(anomaly_df)
-)
+with tab_cluster:
+    st.subheader("DBSCAN Cluster Segmentation")
+    fig_cluster = px.scatter(
+        display_df,
+        x="longitude",
+        y="latitude",
+        color=color_col,
+        hover_data=["magnitude", "risk_score", "risk_category"],
+        category_orders={"risk_category": ["bahaya", "cukup bahaya", "sedang", "tidak bahaya"]},
+        color_discrete_map=risk_colors if color_by == "Risk category" else None
+    )
+    fig_cluster.update_layout(height=600)
+    st.plotly_chart(fig_cluster, use_container_width=True)
 
-st.dataframe(
-    anomaly_df[
-        [
-            "date",
-            "time",
-            "location",
-            "magnitude",
-            "depth",
-            "risk_score"
-        ]
-    ],
-    use_container_width=True
-)
+with tab_data:
+    col_summary, col_dist = st.columns(2)
+    
+    with col_summary:
+        st.subheader("Risk Category Summary")
+        risk_counts = display_df["risk_category"].value_counts().reindex([
+            "bahaya", "cukup bahaya", "sedang", "tidak bahaya"
+        ], fill_value=0)
+        summary_df = risk_counts.reset_index()
+        summary_df.columns = ["Kategori Risiko", "Jumlah"]
+        
+        def color_risk(val):
+            color_map = {
+                "bahaya": "background-color: #ff4b4b; color: white;",
+                "cukup bahaya": "background-color: #ffa500; color: black;",
+                "sedang": "background-color: #ffff00; color: black;",
+                "tidak bahaya": "background-color: #008000; color: white;"
+            }
+            return color_map.get(val, '')
+
+        styled_df = summary_df.style.map(color_risk, subset=['Kategori Risiko'])
+        st.dataframe(styled_df, use_container_width=True, hide_index=True)
+
+    with col_dist:
+        st.subheader("Risk Score Distribution")
+        fig_risk = px.histogram(display_df, x="risk_score", nbins=50, color_discrete_sequence=["#ff4b4b"])
+        st.plotly_chart(fig_risk, use_container_width=True)
+        
+    st.markdown("---")
+    st.subheader("🚨 Filtered Earthquake Anomaly Events")
+    anomaly_df = display_df[display_df["anomaly_score"] == -1]
+    st.dataframe(
+        anomaly_df[["date", "time", "location", "magnitude", "depth", "risk_score", "risk_category"]],
+        use_container_width=True,
+        hide_index=True
+    )

@@ -15,3 +15,9 @@ __pycache__/
 # streamlit
 .streamlit/
 
+# data and outputs
+outputs/*
+!outputs/anomalies.csv
+!outputs/maps/
+dataset/*
+!dataset/indonesia_earthquake.csv
